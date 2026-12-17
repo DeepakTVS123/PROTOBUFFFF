@@ -1,6 +1,7 @@
 package com.example.protobuff.ui
 
 import android.annotation.SuppressLint
+import android.graphics.Color
 import android.os.Bundle
 import android.widget.Button
 import android.widget.EditText
@@ -11,6 +12,7 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
+import com.deepak.protolib.PacketStatus
 import com.deepak.protolib.VehicleProto
 import com.deepak.protolib.VehicleSDK
 import com.deepak.protolib.VehicleTelemetry
@@ -20,10 +22,11 @@ import com.example.protobuff.data.model.GattState
 import com.example.protobuff.utils.HexUtils
 import com.example.protobuff.viewmodel.BluetoothViewModel
 import kotlinx.coroutines.launch
+import java.util.Locale
 
 /**
  * Activity displaying live vehicle telemetry data from VehicleSDK StateFlow,
- * UserData Proto serialization, and PassCode Proto transmission over BLE.
+ * UserCredentials Proto serialization, and PassCode Proto transmission over BLE.
  */
 class TelemetryActivity : AppCompatActivity() {
 
@@ -32,13 +35,18 @@ class TelemetryActivity : AppCompatActivity() {
     private lateinit var tvDeviceHeader: TextView
     private lateinit var tvGattState: TextView
     private lateinit var tvRssi: TextView
+    private lateinit var tvErrorStatus: TextView
+    private lateinit var tvPacketProtobufStatus: TextView
 
     private lateinit var tvBatteryVoltage: TextView
     private lateinit var tvWheelSpeed: TextView
     private lateinit var tvEngineRpm: TextView
+    private lateinit var tvEngineTempSensor: TextView
+    private lateinit var tvIntakeAirTempSensor: TextView
     private lateinit var tvGearPosition: TextView
     private lateinit var tvThrottlePosition: TextView
     private lateinit var tvFuelLevel: TextView
+    private lateinit var tvCanStatus: TextView
     private lateinit var tvTyrePressure: TextView
     private lateinit var tvStatusIndicators: TextView
 
@@ -69,13 +77,18 @@ class TelemetryActivity : AppCompatActivity() {
         tvDeviceHeader = findViewById(R.id.tvDeviceHeader)
         tvGattState = findViewById(R.id.tvGattState)
         tvRssi = findViewById(R.id.tvRssi)
+        tvErrorStatus = findViewById(R.id.tvErrorStatus)
+        tvPacketProtobufStatus = findViewById(R.id.tvPacketProtobufStatus)
 
         tvBatteryVoltage = findViewById(R.id.tvBatteryVoltage)
         tvWheelSpeed = findViewById(R.id.tvWheelSpeed)
         tvEngineRpm = findViewById(R.id.tvEngineRpm)
+        tvEngineTempSensor = findViewById(R.id.tvEngineTempSensor)
+        tvIntakeAirTempSensor = findViewById(R.id.tvIntakeAirTempSensor)
         tvGearPosition = findViewById(R.id.tvGearPosition)
         tvThrottlePosition = findViewById(R.id.tvThrottlePosition)
         tvFuelLevel = findViewById(R.id.tvFuelLevel)
+        tvCanStatus = findViewById(R.id.tvCanStatus)
         tvTyrePressure = findViewById(R.id.tvTyrePressure)
         tvStatusIndicators = findViewById(R.id.tvStatusIndicators)
 
@@ -116,10 +129,12 @@ class TelemetryActivity : AppCompatActivity() {
                     }
                 }
 
-                // 2. Observe Live RSSI
+                // 2. Observe Live RSSI & Distance
                 launch {
                     viewModel.rssiValue.collect { rssi ->
-                        tvRssi.text = if (rssi != null) "Live RSSI: $rssi dBm" else "Live RSSI: -- dBm"
+                        val distance = viewModel.distanceValue.value
+                        val distanceText = if (distance != null) String.format(Locale.US, " (%.1fm)", distance) else ""
+                        tvRssi.text = if (rssi != null) "Live RSSI: $rssi dBm$distanceText" else "Live RSSI: -- dBm"
                     }
                 }
 
@@ -129,6 +144,39 @@ class TelemetryActivity : AppCompatActivity() {
                         updateTelemetryUi(telemetry)
                     }
                 }
+
+                // 4. Observe Error Status
+                launch {
+                    viewModel.errorStatus.collect { errorMsg ->
+                        if (errorMsg != null) {
+                            tvErrorStatus.text = "⚠️ $errorMsg"
+                            tvErrorStatus.setTextColor(Color.parseColor("#EF4444"))
+                        } else {
+                            tvErrorStatus.text = "System Status: Operational ✅"
+                            tvErrorStatus.setTextColor(Color.parseColor("#CBD5E1"))
+                        }
+                    }
+                }
+
+                // 5. Observe Inbound Packet Protobuf Format Status (Valid vs Non-Protobuf)
+                launch {
+                    viewModel.packetStatus.collect { status ->
+                        when (status) {
+                            is PacketStatus.Idle -> {
+                                tvPacketProtobufStatus.text = "Inbound Packet Format: Waiting for BLE Data... 📡"
+                                tvPacketProtobufStatus.setTextColor(Color.parseColor("#64748B"))
+                            }
+                            is PacketStatus.ValidProtobuf -> {
+                                tvPacketProtobufStatus.text = "Protobuf Format: VALID ✅ (${status.messageType}, ${status.byteCount} bytes)"
+                                tvPacketProtobufStatus.setTextColor(Color.parseColor("#10B981"))
+                            }
+                            is PacketStatus.NonProtobuf -> {
+                                tvPacketProtobufStatus.text = "Protobuf Format: INVALID / NON-PROTOBUF ❌\nReason: ${status.reason}\nRaw Hex: ${status.rawHex}"
+                                tvPacketProtobufStatus.setTextColor(Color.parseColor("#EF4444"))
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -136,29 +184,55 @@ class TelemetryActivity : AppCompatActivity() {
     @SuppressLint("SetTextI18n")
     private fun updateGattUiState(state: GattState) {
         when (state) {
-            is GattState.Disconnected -> tvGattState.text = "GATT State: Disconnected"
-            is GattState.Connecting -> tvGattState.text = "GATT State: Connecting..."
-            is GattState.Connected -> tvGattState.text = "GATT State: Connected"
-            is GattState.ServicesDiscovered -> tvGattState.text = "GATT State: Services Discovered (Active)"
-            is GattState.Error -> tvGattState.text = "GATT Error: ${state.message}"
+            is GattState.Disconnected -> tvGattState.text = "GATT State: Disconnected 🔴"
+            is GattState.Connecting -> tvGattState.text = "GATT State: Connecting... 🟡"
+            is GattState.Connected -> tvGattState.text = "GATT State: Connected 🟢 (Discovering...)"
+            is GattState.ServicesDiscovered -> tvGattState.text = "GATT State: Active 🟢 (Services Ready)"
+            is GattState.Error -> {
+                tvGattState.text = "GATT Error: ${state.message} ⚠️"
+                Toast.makeText(this, "GATT Error: ${state.message}", Toast.LENGTH_LONG).show()
+            }
         }
     }
 
     @SuppressLint("SetTextI18n")
     private fun updateTelemetryUi(data: VehicleTelemetry) {
-        tvBatteryVoltage.text = "Battery Voltage: ${data.batteryVoltageDisplay} V"
-        tvWheelSpeed.text = "Speed: ${data.wheelSpeedKmh} km/h"
-        tvEngineRpm.text = "Engine RPM: ${data.engineSpeedRpm} RPM"
-        tvGearPosition.text = "Gear Position: ${if (data.gearPosition == 0) "N" else data.gearPosition.toString()}"
-        tvThrottlePosition.text = "Throttle Position: ${data.throttlePositionDisplay} %"
-        tvFuelLevel.text = "Fuel Level: ${data.fuelLevelPct} %"
-        tvTyrePressure.text = "Tyre Pressure: Front ${data.tyrePressureFrontDisplay} PSI | Rear ${data.tyrePressureRearDisplay} PSI"
+        val batteryBadge = if (data.batteryVoltage >= 12.0f) "🔋 (Healthy)" else if (data.batteryVoltage > 0f) "🪫 (Low)" else ""
+        tvBatteryVoltage.text = "Battery Voltage: ${data.batteryVoltageDisplay} V $batteryBadge"
+
+        val fSpeed = if (data.frontWheelSpeedSensor) "🟢 OK" else "🔴 FAULT"
+        val rSpeed = if (data.rearWheelSpeedSensor) "🟢 OK" else "🔴 FAULT"
+        tvWheelSpeed.text = "Wheel Speed Sensors: Front $fSpeed | Rear $rSpeed"
+
+        val engSpeed = if (data.engineSpeedSensor) "🟢 OK" else "🔴 FAULT"
+        tvEngineRpm.text = "Engine Speed Sensor: $engSpeed"
+
+        val engTemp = if (data.engineTempSensor) "🟢 OK" else "🔴 FAULT"
+        tvEngineTempSensor.text = "Engine Temp Sensor: $engTemp"
+
+        val intakeTemp = if (data.intakeAirTempSensor) "🟢 OK" else "🔴 FAULT"
+        tvIntakeAirTempSensor.text = "Intake Air Temp Sensor: $intakeTemp"
+
+        val gearPos = if (data.gearPositionSensor) "🟢 OK" else "🔴 FAULT"
+        tvGearPosition.text = "Gear Position Sensor: $gearPos"
+
+        val throttlePos = if (data.throttlePosSensor) "🟢 OK" else "🔴 FAULT"
+        tvThrottlePosition.text = "Throttle Position Sensor: $throttlePos"
+
+        val fuelSensor = if (data.fuelLevelSensor) "🟢 OK" else "🔴 FAULT"
+        tvFuelLevel.text = "Fuel Level Sensor: $fuelSensor"
+
+        val standText = if (data.sideStandStatus) "🟢 OK" else "🔴 FAULT"
+        val canStatus = if (data.canStatusOk) "🟢 OK" else "🔴 FAULT"
+        tvCanStatus.text = "CAN Bus: $canStatus | Side Stand Sensor: $standText"
+
+        tvTyrePressure.text = "Tyre Pressure: Front ${data.frontTyrePressureDisplay} PSI 🛞 | Rear ${data.rearTyrePressureDisplay} PSI 🛞"
 
         val milText = if (data.milOn) "MIL: ON ⚠️" else "MIL: OFF ✅"
-        val absText = if (data.absWarning) "ABS: WARNING ⚠️" else "ABS: OK ✅"
-        val standText = if (data.sideStandDown) "SideStand: DOWN" else "SideStand: UP"
+        val absText = if (data.absMil) "ABS MIL: ON ⚠️" else "ABS MIL: OFF ✅"
+        val isgText = if (data.isgMil) "ISG MIL: ON ⚠️" else "ISG MIL: OFF ✅"
 
-        tvStatusIndicators.text = "Indicators: $milText | $absText | $standText"
+        tvStatusIndicators.text = "Warning Lights: $milText | $absText | $isgText"
     }
 
     @SuppressLint("SetTextI18n")
@@ -167,22 +241,22 @@ class TelemetryActivity : AppCompatActivity() {
         val password = etPassword.text.toString().trim()
 
         if (username.isEmpty()) {
-            Toast.makeText(this, "Please enter a username", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Please enter a SSID / username", Toast.LENGTH_SHORT).show()
             return
         }
 
-        if (username.length > 32) {
-            Toast.makeText(this, "Username must not exceed 32 characters (currently ${username.length})", Toast.LENGTH_SHORT).show()
+        if (username.length > 33) {
+            Toast.makeText(this, "SSID must not exceed 33 characters (currently ${username.length})", Toast.LENGTH_SHORT).show()
             return
         }
 
-        if (password.length < 8 || password.length > 32) {
-            Toast.makeText(this, "Password must be between 8 and 32 characters (currently ${password.length})", Toast.LENGTH_SHORT).show()
+        if (password.length > 33) {
+            Toast.makeText(this, "Password must not exceed 33 characters (currently ${password.length})", Toast.LENGTH_SHORT).show()
             return
         }
 
-        // 1. Encode UserData into VehicleMessage envelope byte array using VehicleSDK
-        val serializedBytes = VehicleSDK.getInstance().encodeUserData(username, password)
+        // 1. Encode UserCredentials into VehicleInterfaceProtocol envelope byte array using VehicleSDK
+        val serializedBytes = VehicleSDK.getInstance().encodeUserCredentials(username, password)
 
         // 2. Convert bytes to Hex string representation
         val hexString = HexUtils.bytesToHex(serializedBytes)
@@ -192,11 +266,11 @@ class TelemetryActivity : AppCompatActivity() {
         val writeResult = viewModel.sendDataViaBle(serializedBytes)
 
         val statusText = when (writeResult) {
-            is BleWriteResult.Success -> "SENT USERDATA ENVELOPE OVER BLE SUCCESSFULLY! ✅ (${serializedBytes.size} bytes)"
+            is BleWriteResult.Success -> "SENT USER CREDENTIALS OVER BLE SUCCESSFULLY! ✅ (${serializedBytes.size} bytes)"
             is BleWriteResult.Error -> "BLE SEND FAILED ❌ (${writeResult.reason})"
         }
 
-        val parsedEnvelope = VehicleProto.VehicleMessage.parseFrom(serializedBytes)
+        val parsedEnvelope = VehicleProto.VehicleInterfaceProtocol.parseFrom(serializedBytes)
 
         tvUserDataResult.text = """
             BLE Status: $statusText
@@ -204,8 +278,8 @@ class TelemetryActivity : AppCompatActivity() {
             Payload Case: ${parsedEnvelope.payloadCase}
             Hex String: $hexString
             Formatted Hex: $formattedHex
-            Sent Username: ${parsedEnvelope.userData.username}
-            Sent Password: ${parsedEnvelope.userData.password}
+            Sent SSID: ${parsedEnvelope.userCred.ssid}
+            Sent Password: ${parsedEnvelope.userCred.password}
         """.trimIndent()
 
         Toast.makeText(this, statusText, Toast.LENGTH_LONG).show()
@@ -220,7 +294,7 @@ class TelemetryActivity : AppCompatActivity() {
             return
         }
 
-        // 1. Encode PassCode into VehicleMessage envelope byte array using VehicleSDK
+        // 1. Encode PassCode into VehicleInterfaceProtocol envelope byte array using VehicleSDK
         val serializedBytes = VehicleSDK.getInstance().encodePassCode(passCodeInput)
 
         // 2. Convert bytes to Hex string representation
@@ -235,7 +309,7 @@ class TelemetryActivity : AppCompatActivity() {
             is BleWriteResult.Error -> "BLE SEND FAILED ❌ (${writeResult.reason})"
         }
 
-        val parsedEnvelope = VehicleProto.VehicleMessage.parseFrom(serializedBytes)
+        val parsedEnvelope = VehicleProto.VehicleInterfaceProtocol.parseFrom(serializedBytes)
         val p = parsedEnvelope.passCode
 
         tvPassCodeResult.text = """

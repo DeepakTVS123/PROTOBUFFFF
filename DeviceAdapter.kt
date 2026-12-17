@@ -45,7 +45,13 @@ class DeviceAdapter(
         fun bind(fobDevice: FobDevice) {
             tvDeviceName.text = fobDevice.name
             tvDeviceAddress.text = fobDevice.address
-            tvRssi.text = "${fobDevice.rssi} dBm"
+
+            val signalIndicator = when {
+                fobDevice.rssi >= -65 -> "🟢 ${fobDevice.rssi} dBm"
+                fobDevice.rssi >= -80 -> "🟡 ${fobDevice.rssi} dBm"
+                else -> "🔴 ${fobDevice.rssi} dBm"
+            }
+            tvRssi.text = signalIndicator
 
             itemView.setOnClickListener {
                 onItemClick(fobDevice)

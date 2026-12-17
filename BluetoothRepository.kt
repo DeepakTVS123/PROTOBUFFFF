@@ -36,6 +36,7 @@ class BluetoothRepository private constructor(val context: Context) {
 
     companion object {
         private const val TAG = "BLE"
+        const val REQUESTED_MTU = 247
 
         // Custom UUIDs matching reference
         val CUSTOM_SERVICE_UUID: UUID = UUID.fromString("5456534M-5647-5341-5342-454E544F5251".replace("M", "D").lowercase())
@@ -99,11 +100,31 @@ class BluetoothRepository private constructor(val context: Context) {
     private val _distanceValue = MutableStateFlow<Double?>(null)
     val distanceValue: StateFlow<Double?> = _distanceValue.asStateFlow()
 
+    private val _errorStatus = MutableStateFlow<String?>(null)
+    val errorStatus: StateFlow<String?> = _errorStatus.asStateFlow()
+
     private val _notificationBytes = MutableSharedFlow<ByteArray>()
     val notificationBytes: SharedFlow<ByteArray> = _notificationBytes.asSharedFlow()
 
     init {
         bluetoothLeScanner = bluetoothAdapter?.bluetoothLeScanner
+    }
+
+    /**
+     * Maps low-level GATT status code to human-readable description.
+     */
+    fun mapGattStatus(status: Int): String {
+        return when (status) {
+            BluetoothGatt.GATT_SUCCESS -> "GATT_SUCCESS (0)"
+            133 -> "GATT_ERROR (133 - BLE Stack Race / Stale GATT Table)"
+            BluetoothGatt.GATT_WRITE_NOT_PERMITTED -> "GATT_WRITE_NOT_PERMITTED (128)"
+            BluetoothGatt.GATT_READ_NOT_PERMITTED -> "GATT_READ_NOT_PERMITTED (2)"
+            13 -> "GATT_INVALID_ATTRIBUTE_LENGTH (13)"
+            8 -> "GATT_CONN_TIMEOUT (8 - Supervision Timeout / Out of Range)"
+            19 -> "GATT_CONN_TERMINATE_PEER_USER (19)"
+            22 -> "GATT_CONN_TERMINATE_LOCAL_HOST (22)"
+            else -> "GATT Status Error ($status)"
+        }
     }
 
     private fun calculateDistance(rssi: Int): Double {
@@ -118,15 +139,19 @@ class BluetoothRepository private constructor(val context: Context) {
     fun startLeScan(onDevicesFound: ((List<BluetoothDevice>) -> Unit)? = null) {
         val adapter = BluetoothAdapter.getDefaultAdapter()
         if (adapter == null || !adapter.isEnabled) {
-            onToast?.invoke("Bluetooth is disabled.")
-            Log.e(TAG, "Bluetooth is disabled or not supported")
+            val errorMsg = "Bluetooth hardware is disabled or unsupported"
+            _errorStatus.value = errorMsg
+            onToast?.invoke(errorMsg)
+            Log.e(TAG, errorMsg)
             return
         }
 
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) {
-            onToast?.invoke("BluetoothLeScanner not available.")
-            Log.e(TAG, "BluetoothLeScanner is null")
+            val errorMsg = "BluetoothLeScanner unavailable"
+            _errorStatus.value = errorMsg
+            onToast?.invoke(errorMsg)
+            Log.e(TAG, errorMsg)
             return
         }
 
@@ -137,6 +162,7 @@ class BluetoothRepository private constructor(val context: Context) {
 
         isScanning = true
         _isScanningFlow.value = true
+        _errorStatus.value = null
         deviceSet.clear()
         devices.clear()
         _scannedDevices.value = emptyList()
@@ -163,10 +189,18 @@ class BluetoothRepository private constructor(val context: Context) {
             }
 
             override fun onScanFailed(errorCode: Int) {
-                Log.e(TAG, "Scan failed: $errorCode")
+                val errorMsg = when (errorCode) {
+                    SCAN_FAILED_ALREADY_STARTED -> "Scan already started (1)"
+                    SCAN_FAILED_APPLICATION_REGISTRATION_FAILED -> "App registration failed (2)"
+                    SCAN_FAILED_INTERNAL_ERROR -> "Internal Bluetooth error (3)"
+                    SCAN_FAILED_FEATURE_UNSUPPORTED -> "BLE Scan unsupported (4)"
+                    else -> "Scan failed ($errorCode)"
+                }
+                Log.e(TAG, errorMsg)
                 isScanning = false
                 _isScanningFlow.value = false
-                onToast?.invoke("Scan failed: $errorCode")
+                _errorStatus.value = errorMsg
+                onToast?.invoke(errorMsg)
             }
         }
 
@@ -207,6 +241,7 @@ class BluetoothRepository private constructor(val context: Context) {
             rssiHistory.clear()
             lastRangeStatus = null
             _gattState.value = GattState.Connecting
+            _errorStatus.value = null
 
             bluetoothGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
@@ -217,12 +252,12 @@ class BluetoothRepository private constructor(val context: Context) {
             // Connection timeout
             handler.postDelayed({
                 if (isConnecting) {
-                    Log.e(TAG, "Connection timeout for ${device.name}")
-                    onConnectionStatus?.invoke(false, "Connection timed out")
-                    _gattState.value = GattState.Error("Connection timed out")
-                    bluetoothGatt?.close()
-                    bluetoothGatt = null
-                    isConnecting = false
+                    val timeoutMsg = "Connection timeout for ${device.name}"
+                    Log.e(TAG, timeoutMsg)
+                    onConnectionStatus?.invoke(false, timeoutMsg)
+                    _gattState.value = GattState.Error(timeoutMsg)
+                    _errorStatus.value = timeoutMsg
+                    disconnectInternal()
                 }
             }, CONNECTION_TIMEOUT)
         }, 150)
@@ -232,30 +267,55 @@ class BluetoothRepository private constructor(val context: Context) {
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
             isConnecting = false
             handler.removeCallbacksAndMessages(null)
+
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                val errorDesc = mapGattStatus(status)
+                Log.e(TAG, "GATT connection state change error: $errorDesc (newState: $newState)")
+                onStatusUpdate?.invoke("Connection Error: $errorDesc")
+                onConnectionStatus?.invoke(false, errorDesc)
+                _gattState.value = GattState.Error(errorDesc)
+                _errorStatus.value = errorDesc
+                disconnectInternal()
+                return
+            }
+
             when (newState) {
                 BluetoothProfile.STATE_CONNECTED -> {
                     Log.d(TAG, "Connected to ${gatt.device?.name}")
                     onStatusUpdate?.invoke("Connected to ${gatt.device?.name}")
                     onConnectionStatus?.invoke(true, null)
                     _gattState.value = GattState.Connected
+
+                    // Request ATT MTU size of 247 bytes
+                    Log.d(TAG, "Requesting ATT MTU size of $REQUESTED_MTU bytes")
+                    gatt.requestMtu(REQUESTED_MTU)
+
                     gatt.discoverServices()
                     startRssiMonitoring(gatt)
                 }
                 BluetoothProfile.STATE_DISCONNECTED -> {
-                    Log.d(TAG, "Disconnected from ${gatt.device?.name}, status: $status")
+                    Log.d(TAG, "Disconnected cleanly from ${gatt.device?.name}")
                     onStatusUpdate?.invoke("Disconnected from ${gatt.device?.name}")
                     _gattState.value = GattState.Disconnected
                     stopRssiMonitoring()
-                    if (status != BluetoothGatt.GATT_SUCCESS) {
-                        onConnectionStatus?.invoke(false, "Connection failed: $status")
-                    }
                 }
+            }
+        }
+
+        override fun onMtuChanged(gatt: BluetoothGatt, mtu: Int, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                Log.d(TAG, "ATT MTU size negotiated successfully: $mtu bytes")
+            } else {
+                val errorMsg = "ATT MTU negotiation status: ${mapGattStatus(status)}, current MTU: $mtu"
+                Log.w(TAG, errorMsg)
+                _errorStatus.value = errorMsg
             }
         }
 
         override fun onServicesDiscovered(gatt: BluetoothGatt, status: Int) {
             if (status == BluetoothGatt.GATT_SUCCESS) {
                 _gattState.value = GattState.ServicesDiscovered
+                _errorStatus.value = null
                 val service = gatt.getService(CUSTOM_SERVICE_UUID)
                     ?: gatt.services.find { it.uuid.toString().equals("5456534d-5647-5341-5342-454e544f5251", ignoreCase = true) }
 
@@ -275,13 +335,48 @@ class BluetoothRepository private constructor(val context: Context) {
                                 @Suppress("DEPRECATION")
                                 gatt.writeDescriptor(it)
                             }
-                        } ?: Log.e(TAG, "Descriptor not found")
+                        } ?: run {
+                            val msg = "Descriptor CCCD not found"
+                            Log.e(TAG, msg)
+                            _errorStatus.value = msg
+                        }
                     } else {
-                        Log.e(TAG, "Transmit characteristic not found")
+                        val msg = "Transmit characteristic not found"
+                        Log.e(TAG, msg)
+                        _errorStatus.value = msg
                     }
                 } else {
-                    Log.e(TAG, "Custom service not found")
+                    val msg = "Custom GATT service not found"
+                    Log.e(TAG, msg)
+                    _errorStatus.value = msg
                 }
+            } else {
+                val errorMsg = "Services discovery failed: ${mapGattStatus(status)}"
+                Log.e(TAG, errorMsg)
+                _gattState.value = GattState.Error(errorMsg)
+                _errorStatus.value = errorMsg
+            }
+        }
+
+        override fun onCharacteristicWrite(gatt: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                Log.d(TAG, "Characteristic write acknowledged by vehicle cluster (UUID: ${characteristic.uuid})")
+            } else {
+                val errorMsg = "Characteristic write failed: ${mapGattStatus(status)}"
+                Log.e(TAG, errorMsg)
+                _errorStatus.value = errorMsg
+                onToast?.invoke(errorMsg)
+            }
+        }
+
+        override fun onDescriptorWrite(gatt: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (status == BluetoothGatt.GATT_SUCCESS) {
+                Log.d(TAG, "CCCD Notifications enabled successfully on vehicle cluster")
+            } else {
+                val errorMsg = "Failed to enable notifications: ${mapGattStatus(status)}"
+                Log.e(TAG, errorMsg)
+                _errorStatus.value = errorMsg
+                onToast?.invoke(errorMsg)
             }
         }
 
@@ -342,26 +437,46 @@ class BluetoothRepository private constructor(val context: Context) {
     }
 
     fun sendCommand(data: ByteArray): BleWriteResult {
+        if (data.isEmpty()) {
+            val err = "Cannot send empty payload"
+            _errorStatus.value = err
+            return BleWriteResult.Error(err)
+        }
+
+        val maxPayload = REQUESTED_MTU - 3 // 244 bytes
+        if (data.size > maxPayload) {
+            val errorMsg = "Payload size (${data.size} bytes) exceeds ATT MTU limit ($maxPayload bytes)"
+            Log.e(TAG, errorMsg)
+            _errorStatus.value = errorMsg
+            return BleWriteResult.Error(errorMsg)
+        }
+
         val gatt = bluetoothGatt
             ?: run {
-                Log.e(TAG, "BluetoothGatt is null")
-                return BleWriteResult.Error("GATT is not connected")
+                val err = "GATT is not connected"
+                Log.e(TAG, err)
+                _errorStatus.value = err
+                return BleWriteResult.Error(err)
             }
 
         val service = gatt.getService(CUSTOM_SERVICE_UUID)
             ?: gatt.services.find { it.uuid.toString().equals("5456534d-5647-5341-5342-454e544f5251", ignoreCase = true) }
 
         if (service == null) {
-            Log.e(TAG, "Service not found")
-            return BleWriteResult.Error("Custom GATT Service not found")
+            val err = "Custom GATT Service not found"
+            Log.e(TAG, err)
+            _errorStatus.value = err
+            return BleWriteResult.Error(err)
         }
 
         val characteristic = service.getCharacteristic(CHARACTERISTIC_RECEIVE_UUID)
             ?: service.characteristics.find { c -> (c.properties and (BluetoothGattCharacteristic.PROPERTY_WRITE or BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE)) != 0 }
 
         if (characteristic == null) {
-            Log.e(TAG, "Receive characteristic not found")
-            return BleWriteResult.Error("Receive characteristic not found")
+            val err = "Receive characteristic not found"
+            Log.e(TAG, err)
+            _errorStatus.value = err
+            return BleWriteResult.Error(err)
         }
 
         val writeType = if ((characteristic.properties and BluetoothGattCharacteristic.PROPERTY_WRITE_NO_RESPONSE) != 0) {
@@ -371,7 +486,7 @@ class BluetoothRepository private constructor(val context: Context) {
         }
 
         val hexData = bytesToHex(data)
-        Log.e(TAG, "Sending Command: $hexData")
+        Log.d(TAG, "Sending Command (${data.size} bytes): $hexData")
 
         val success = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val status = gatt.writeCharacteristic(characteristic, data, writeType)
@@ -386,10 +501,13 @@ class BluetoothRepository private constructor(val context: Context) {
         }
 
         return if (success) {
+            _errorStatus.value = null
             BleWriteResult.Success
         } else {
-            Log.e(TAG, "Failed to send command")
-            BleWriteResult.Error("Failed to write characteristic")
+            val err = "Failed to write characteristic"
+            Log.e(TAG, err)
+            _errorStatus.value = err
+            BleWriteResult.Error(err)
         }
     }
 
@@ -403,6 +521,7 @@ class BluetoothRepository private constructor(val context: Context) {
         _gattState.value = GattState.Disconnected
         _rssiValue.value = null
         _distanceValue.value = null
+        _errorStatus.value = null
     }
 
     private fun disconnectInternal() {

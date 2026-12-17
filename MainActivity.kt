@@ -5,6 +5,7 @@ import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
@@ -39,6 +40,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var tvPermissionStatus: TextView
     private lateinit var tvGattStatus: TextView
+    private lateinit var tvErrorStatus: TextView
     private lateinit var tvConnectedRssi: TextView
     private lateinit var btnScan: Button
     private lateinit var btnDisconnect: Button
@@ -85,6 +87,7 @@ class MainActivity : AppCompatActivity() {
     private fun initViews() {
         tvPermissionStatus = findViewById(R.id.tvPermissionStatus)
         tvGattStatus = findViewById(R.id.tvGattStatus)
+        tvErrorStatus = findViewById(R.id.tvErrorStatus)
         tvConnectedRssi = findViewById(R.id.tvConnectedRssi)
         btnScan = findViewById(R.id.btnScan)
         btnDisconnect = findViewById(R.id.btnDisconnect)
@@ -149,6 +152,18 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
             }
+
+            launch {
+                viewModel.errorStatus.collect { errorMsg ->
+                    if (errorMsg != null) {
+                        tvErrorStatus.text = "⚠️ $errorMsg"
+                        tvErrorStatus.setTextColor(Color.parseColor("#EF4444"))
+                    } else {
+                        tvErrorStatus.text = "System Status: Normal ✅"
+                        tvErrorStatus.setTextColor(Color.parseColor("#CBD5E1"))
+                    }
+                }
+            }
         }
     }
 
@@ -156,25 +171,25 @@ class MainActivity : AppCompatActivity() {
     private fun updateGattUiState(state: GattState) {
         when (state) {
             is GattState.Disconnected -> {
-                tvGattStatus.text = "GATT State: Disconnected"
+                tvGattStatus.text = "GATT State: Disconnected 🔴"
                 btnDisconnect.isEnabled = false
             }
             is GattState.Connecting -> {
-                tvGattStatus.text = "GATT State: Connecting..."
+                tvGattStatus.text = "GATT State: Connecting... 🟡"
                 btnDisconnect.isEnabled = true
             }
             is GattState.Connected -> {
-                tvGattStatus.text = "GATT State: Connected (Discovering Services...)"
+                tvGattStatus.text = "GATT State: Connected 🟢 (Discovering Services...)"
                 btnDisconnect.isEnabled = true
             }
             is GattState.ServicesDiscovered -> {
-                tvGattStatus.text = "GATT State: Services Discovered (Notifications Ready)"
+                tvGattStatus.text = "GATT State: Active 🟢 (Notifications Ready)"
                 btnDisconnect.isEnabled = true
             }
             is GattState.Error -> {
-                tvGattStatus.text = "GATT Error: ${state.message}"
+                tvGattStatus.text = "GATT Error: ${state.message} ⚠️"
                 btnDisconnect.isEnabled = false
-                Toast.makeText(this, state.message, Toast.LENGTH_SHORT).show()
+                Toast.makeText(this, "GATT Error: ${state.message}", Toast.LENGTH_LONG).show()
             }
         }
     }

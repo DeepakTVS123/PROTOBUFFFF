@@ -5,6 +5,7 @@ import android.bluetooth.BluetoothAdapter
 import android.content.Context
 import android.location.LocationManager
 import androidx.lifecycle.AndroidViewModel
+import com.deepak.protolib.PacketStatus
 import com.deepak.protolib.VehicleSDK
 import com.deepak.protolib.VehicleTelemetry
 import com.example.protobuff.data.model.BleWriteResult
@@ -25,7 +26,9 @@ class BluetoothViewModel(application: Application) : AndroidViewModel(applicatio
     val gattState: StateFlow<GattState> = repository.gattState
     val rssiValue: StateFlow<Int?> = repository.rssiValue
     val distanceValue: StateFlow<Double?> = repository.distanceValue
+    val errorStatus: StateFlow<String?> = repository.errorStatus
     val vehicleTelemetry: StateFlow<VehicleTelemetry> = VehicleSDK.getInstance().telemetry
+    val packetStatus: StateFlow<PacketStatus> = VehicleSDK.getInstance().packetStatus
 
     /**
      * Checks whether Bluetooth hardware is enabled on the device.
